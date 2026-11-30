@@ -1,0 +1,91 @@
+name: Verify Porter 3742 shard 7
+on:
+  push:
+    branches: [ci/verify-3742-shard7]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5b93a7018fbcadf2e3dd4300eb987bbda0989b09
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Configure Agent
+        run: go run mage.go build
+        shell: bash
+      - name: Archive bin
+        run: tar -czf bin.tgz bin
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: porter-bin
+          path: bin.tgz
+          retention-days: 1
+          compression-level: 0
+  test:
+    name: Shard 7 attempt ${{ matrix.attempt }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+    env:
+      PORTER_INTEG_FILE: inspect_bundle_interface_test.go inspect_existing_installation_test.go lock_installations_test.go reconcile_test.go
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5b93a7018fbcadf2e3dd4300eb987bbda0989b09
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: porter-bin
+      - name: Extract bin
+        run: tar -xzf bin.tgz && rm bin.tgz
+        shell: bash
+      - name: Aggressive cleanup
+        run: |
+          df -h
+          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /usr/local/julia* /usr/local/lib/android /usr/local/share/chromium /opt/microsoft /opt/google /opt/az /usr/local/share/powershell
+          df -h
+        shell: bash
+      - name: Integration Test
+        run: go run mage.go -v TestIntegration
+        shell: bash
+      - name: Collect registry diagnostics
+        if: always()
+        run: |
+          mkdir -p ci-diagnostics
+          docker ps -a > ci-diagnostics/containers.txt
+          docker logs registry > ci-diagnostics/registry.log 2>&1 || true
+          docker inspect registry > ci-diagnostics/registry-inspect.json 2>&1 || true
+          df -h > ci-diagnostics/disk.txt
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shard-7-attempt-${{ matrix.attempt }}
+          path: ci-diagnostics
+          retention-days: 7
